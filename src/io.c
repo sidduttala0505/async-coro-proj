@@ -19,6 +19,7 @@ ssize_t async_read(int fd, void *buf, size_t n) {
     while (1) {
         ssize_t r = read(fd, buf, n);
         if (r >= 0) return r;
+        if (errno == EINTR) continue;
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
             return -1;
         }
@@ -29,16 +30,15 @@ ssize_t async_read(int fd, void *buf, size_t n) {
 }
 
 ssize_t async_write(int fd, const void *buf, size_t n) {
-    while (1) {
-        ssize_t r = write(fd, buf, n);
-        if (r >= 0) return r;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) {
-            return -1;
-        }
-        if (sched_park_fd(fd, SCHED_POLL_WRITE) < 0) {
-            return -1;
-        }
+    size_t sent = 0;
+    while (sent < n) {
+        ssize_t w = write(fd, (const char*)buf + sent, n - sent);
+        if (w > 0) { sent += (size_t)w; continue; }
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return -1;
+        if (sched_park_fd(fd, SCHED_POLL_WRITE) < 0) return -1;
     }
+    return (ssize_t)sent;
 }
 
 int async_accept(int listen_fd, struct sockaddr *addr, socklen_t *addrlen) {

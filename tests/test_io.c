@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <sys/socket.h>
 
 typedef struct {
     int read_fd;
@@ -47,6 +48,34 @@ static void reader(void *arg) {
     }
 }
 
+// async_write used to return whatever one write(2) returned, so a big write
+// to a socket with a small send buffer reported success after moving only a
+// few KB.
+#define BULK (4 * 1024 * 1024)
+
+static int bulk_fd;
+static ssize_t bulk_sent;
+static size_t bulk_got;
+
+static void bulk_writer(void *arg) {
+    (void)arg;
+    char *buf = malloc(BULK);
+    memset(buf, 'z', BULK);
+    bulk_sent = async_write(bulk_fd, buf, BULK);
+    free(buf);
+    shutdown(bulk_fd, SHUT_WR);
+}
+
+static void bulk_reader(void *arg) {
+    int fd = (int)(long)arg;
+    static char buf[16384];
+    for (;;) {
+        ssize_t r = async_read(fd, buf, sizeof(buf));
+        if (r <= 0) break;
+        bulk_got += (size_t)r;
+    }
+}
+
 int main(void) {
     int fds[2];
     if (pipe(fds) < 0) {
@@ -72,6 +101,30 @@ int main(void) {
     sched_run();
 
     close(fds[0]);
+
+    printf("\n--- 4 MB through a socket with a small send buffer ---\n");
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { perror("socketpair"); return 1; }
+    int bufsz = 8192;
+    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &bufsz, sizeof(bufsz));
+    setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &bufsz, sizeof(bufsz));
+    async_make_nonblocking(sv[0]);
+    async_make_nonblocking(sv[1]);
+
+    bulk_fd = sv[0];
+    sched_spawn(bulk_writer, NULL);
+    sched_spawn(bulk_reader, (void*)(long)sv[1]);
+    sched_run();
+
+    printf("  async_write returned %zd, reader saw %zu (want %d)\n",
+           bulk_sent, bulk_got, BULK);
+    if (bulk_sent != BULK || bulk_got != (size_t)BULK) {
+        fprintf(stderr, "FAIL: bytes went missing\n");
+        return 1;
+    }
+
+    close(sv[0]);
+    close(sv[1]);
     printf("main: all done\n");
     return 0;
 }
