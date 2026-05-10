@@ -4,14 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// rsp is the whole context. The callee-saved registers are pushed onto the
+// coroutine's own stack by coro_switch and popped back off it, so they never
+// need to live here.
 typedef struct coro_ctx {
     uint64_t rsp;
-    uint64_t rbx;
-    uint64_t rbp;
-    uint64_t r12;
-    uint64_t r13;
-    uint64_t r14;
-    uint64_t r15;
 } coro_ctx;
 
 extern void coro_switch(coro_ctx *from, coro_ctx *to);
@@ -28,5 +25,10 @@ typedef struct coro {
 
 coro *coro_new(void (*entry)(void*), void *arg);
 void coro_free(coro *c);
+
+
+// Called only from the coro_trampoline stub, which passes self in rdi.
+_Noreturn void coro_entry_c(coro *self);
+extern void coro_trampoline(void);
 
 #endif
