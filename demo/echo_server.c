@@ -40,7 +40,7 @@ static void handle_conn(void *arg) {
         }
     }
 
-    close(fd);
+    async_close(fd);
 }
 
 static void listener(void *arg) {

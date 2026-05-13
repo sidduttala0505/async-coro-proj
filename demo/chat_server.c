@@ -82,7 +82,7 @@ static void client_writer(void *arg) {
         free(junk);
     }
 
-    close(c->fd);
+    async_close(c->fd);
     channel_free(c->outbox);
     printf("writer done for %s\n", c->label);
     free(c);

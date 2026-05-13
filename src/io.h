@@ -15,4 +15,7 @@ ssize_t async_write(int fd, const void *buf, size_t n);
 
 int async_accept(int listen_fd, struct sockaddr *addr, socklen_t *addrlen);
 
+// Deregisters from epoll, then closes. Use instead of close(2).
+int async_close(int fd);
+
 #endif

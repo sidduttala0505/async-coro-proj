@@ -41,6 +41,11 @@ ssize_t async_write(int fd, const void *buf, size_t n) {
     return (ssize_t)sent;
 }
 
+int async_close(int fd) {
+    sched_unregister_fd(fd);
+    return close(fd);
+}
+
 int async_accept(int listen_fd, struct sockaddr *addr, socklen_t *addrlen) {
     while (1) {
         int fd = accept(listen_fd, addr, addrlen);

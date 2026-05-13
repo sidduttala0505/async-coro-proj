@@ -24,6 +24,7 @@ task *sched_current(void);
 #define SCHED_POLL_WRITE 2
 
 int sched_park_fd(int fd, int events);
+void sched_unregister_fd(int fd);
 void sched_park_general(void);
 void sched_wake_task(task *t);
 
