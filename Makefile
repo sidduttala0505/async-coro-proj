@@ -1,5 +1,6 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -O2 -g -std=c11 -Isrc
+# -iquote, not -I: src/sched.h would otherwise shadow the system <sched.h>
+CFLAGS = -Wall -Wextra -O2 -g -std=c11 -iquote src -iquote tests
 ASFLAGS = -g
 
 BUILD = build
@@ -27,19 +28,19 @@ $(BUILD)/io.o: src/io.c src/io.h src/sched.h | $(BUILD)
 $(BUILD)/channel.o: src/channel.c src/channel.h src/sched.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(BUILD)/test_sched.o: tests/test_sched.c src/sched.h | $(BUILD)
+$(BUILD)/test_sched.o: tests/test_sched.c tests/test_util.h src/sched.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/test_sched: $(BUILD)/test_sched.o $(RUNTIME_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^
 
-$(BUILD)/test_io.o: tests/test_io.c src/sched.h src/io.h | $(BUILD)
+$(BUILD)/test_io.o: tests/test_io.c tests/test_util.h src/sched.h src/io.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/test_io: $(BUILD)/test_io.o $(RUNTIME_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^
 
-$(BUILD)/test_channel.o: tests/test_channel.c src/sched.h src/channel.h | $(BUILD)
+$(BUILD)/test_channel.o: tests/test_channel.c tests/test_util.h src/sched.h src/channel.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/test_channel: $(BUILD)/test_channel.o $(RUNTIME_OBJS)
@@ -60,15 +61,16 @@ $(BUILD)/chat_server: $(BUILD)/chat_server.o $(RUNTIME_OBJS)
 $(BUILD):
 	mkdir -p $(BUILD)
 
-test: $(BUILD)/test_sched $(BUILD)/test_io $(BUILD)/test_channel
-	@echo "=== Phase 2: scheduler ==="
-	@./$(BUILD)/test_sched
-	@echo ""
-	@echo "=== Phase 3: async I/O ==="
-	@./$(BUILD)/test_io
-	@echo ""
-	@echo "=== Phase 5: channels ==="
-	@./$(BUILD)/test_channel
+TESTS = $(BUILD)/test_sched $(BUILD)/test_io $(BUILD)/test_channel
+
+# The loop keeps going after a failure so you see all of them, but the
+# target still has to exit non-zero or CI would stay green with a broken suite.
+test: $(TESTS)
+	@fail=0; \
+	for t in $(TESTS); do \
+	    echo "---- $$t"; ./$$t || { fail=1; echo "*** $$t FAILED"; }; echo ""; \
+	done; \
+	if [ $$fail -ne 0 ]; then echo "TESTS FAILED"; exit 1; fi; echo "ALL TESTS PASSED"
 
 demo: $(BUILD)/echo_server
 	@echo "Starting echo server on port 9000."

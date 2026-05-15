@@ -1,11 +1,28 @@
 #include "sched.h"
 #include "channel.h"
+#include "test_util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 
 #define VAL(i) ((void*)(long)(i))
 #define INT(p) ((int)(long)(p))
+
+// what each consumer actually saw, so scenarios can assert order and count
+static int got[64];
+static int got_n = 0;
+static int sender_rc = 0;
+
+static void record(int v) {
+    if (got_n < (int)(sizeof(got)/sizeof(got[0]))) got[got_n++] = v;
+}
+
+static void expect_seq(const char *label, int n) {
+    CHECK(got_n == n, "%s: received %d values, want %d", label, got_n, n);
+    for (int i = 0; i < got_n && i < n; i++) {
+        CHECK(got[i] == i, "%s: value %d was %d, want %d", label, i, got[i], i);
+    }
+}
 
 static void unbuf_producer(void *arg) {
     channel *ch = (channel*)arg;
@@ -29,6 +46,7 @@ static void unbuf_consumer(void *arg) {
             return;
         }
         printf("  [unbuf consumer] received %d\n", INT(v));
+        record(INT(v));
     }
 }
 
@@ -55,6 +73,7 @@ static void buf_consumer(void *arg) {
             return;
         }
         printf("  [buf consumer] received %d\n", INT(v));
+        record(INT(v));
         sched_yield();
     }
 }
@@ -63,6 +82,7 @@ static void blocked_sender(void *arg) {
     channel *ch = (channel*)arg;
     printf("  [blocked sender] attempting to send (will park)\n");
     int rc = channel_send(ch, VAL(42));
+    sender_rc = rc;
     if (rc < 0) {
         printf("  [blocked sender] correctly got -1 (channel was closed)\n");
     } else {
@@ -78,27 +98,36 @@ static void closer(void *arg) {
 }
 
 int main(void) {
+    test_begin("test_channel");
+    test_watchdog(30);
+
     printf("\n--- Scenario 1: unbuffered rendezvous ---\n");
+    got_n = 0;
     channel *ch1 = channel_new(0);
     sched_spawn(unbuf_producer, ch1);
     sched_spawn(unbuf_consumer, ch1);
     sched_run();
+    expect_seq("unbuffered", 3);
     channel_free(ch1);
 
     printf("\n--- Scenario 2: buffered (capacity 3) ---\n");
+    got_n = 0;
     channel *ch2 = channel_new(3);
     sched_spawn(buf_producer, ch2);
     sched_spawn(buf_consumer, ch2);
     sched_run();
+    expect_seq("buffered", 5);
     channel_free(ch2);
 
     printf("\n--- Scenario 3: close wakes a parked sender ---\n");
+    sender_rc = 0;
     channel *ch3 = channel_new(0);
     sched_spawn(blocked_sender, ch3);
     sched_spawn(closer, ch3);
     sched_run();
+    CHECK(sender_rc < 0, "send on a closed channel returned %d, want < 0",
+          sender_rc);
     channel_free(ch3);
 
-    printf("\n[main] all scenarios complete\n");
-    return 0;
+    return test_end();
 }

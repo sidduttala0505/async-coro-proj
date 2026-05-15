@@ -1,11 +1,14 @@
 #include "sched.h"
 #include "io.h"
+#include "test_util.h"
 
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <sys/socket.h>
+#include <signal.h>
+
 
 typedef struct {
     int read_fd;
@@ -48,35 +51,51 @@ static void reader(void *arg) {
     }
 }
 
-// async_write used to return whatever one write(2) returned, so a big write
-// to a socket with a small send buffer reported success after moving only a
-// few KB.
-#define BULK (4 * 1024 * 1024)
+// Regression: async_write used to return a single write(2)'s short count and
+// drop the rest. Fails against the pre-fix code.
+#define BULK_BYTES (4 * 1024 * 1024)
 
-static int bulk_fd;
-static ssize_t bulk_sent;
-static size_t bulk_got;
+typedef struct {
+    int fd;
+    size_t moved;
+    ssize_t ret;
+} bulk_args;
 
 static void bulk_writer(void *arg) {
-    (void)arg;
-    char *buf = malloc(BULK);
-    memset(buf, 'z', BULK);
-    bulk_sent = async_write(bulk_fd, buf, BULK);
+    bulk_args *b = (bulk_args*)arg;
+    unsigned char *buf = malloc(BULK_BYTES);
+    CHECK(buf != NULL, "malloc of %d bytes failed", BULK_BYTES);
+    if (!buf) return;
+    for (size_t i = 0; i < BULK_BYTES; i++) buf[i] = (unsigned char)(i & 0xff);
+
+    b->ret = async_write(b->fd, buf, BULK_BYTES);
     free(buf);
-    shutdown(bulk_fd, SHUT_WR);
+    shutdown(b->fd, SHUT_WR);
 }
 
 static void bulk_reader(void *arg) {
-    int fd = (int)(long)arg;
-    static char buf[16384];
-    for (;;) {
-        ssize_t r = async_read(fd, buf, sizeof(buf));
-        if (r <= 0) break;
-        bulk_got += (size_t)r;
+    bulk_args *b = (bulk_args*)arg;
+    unsigned char buf[16384];
+    size_t total = 0;
+    int corrupt = 0;
+
+    while (1) {
+        ssize_t r = async_read(b->fd, buf, sizeof(buf));
+        if (r < 0) { perror("async_read"); break; }
+        if (r == 0) break;
+        for (ssize_t i = 0; i < r; i++) {
+            if (buf[i] != (unsigned char)((total + (size_t)i) & 0xff)) corrupt = 1;
+        }
+        total += (size_t)r;
     }
+    CHECK(!corrupt, "byte pattern corrupted in bulk transfer");
+    b->moved = total;
 }
 
 int main(void) {
+    test_begin("test_io");
+    test_watchdog(60);
+
     int fds[2];
     if (pipe(fds) < 0) {
         perror("pipe");
@@ -100,31 +119,38 @@ int main(void) {
     sched_spawn(writer, &args);
     sched_run();
 
-    close(fds[0]);
+    async_close(fds[0]);
 
-    printf("\n--- 4 MB through a socket with a small send buffer ---\n");
+    printf("\n--- Scenario 2: 4 MB through a backpressured socket ---\n");
     int sv[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) { perror("socketpair"); return 1; }
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) {
+        perror("socketpair");
+        return 1;
+    }
+    // small buffers so a single write() is guaranteed to come up short
     int bufsz = 8192;
     setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &bufsz, sizeof(bufsz));
     setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &bufsz, sizeof(bufsz));
     async_make_nonblocking(sv[0]);
     async_make_nonblocking(sv[1]);
 
-    bulk_fd = sv[0];
-    sched_spawn(bulk_writer, NULL);
-    sched_spawn(bulk_reader, (void*)(long)sv[1]);
+    static bulk_args wa, ra;
+    wa.fd = sv[0]; wa.ret = -1;
+    ra.fd = sv[1]; ra.moved = 0;
+
+    sched_spawn(bulk_writer, &wa);
+    sched_spawn(bulk_reader, &ra);
     sched_run();
 
-    printf("  async_write returned %zd, reader saw %zu (want %d)\n",
-           bulk_sent, bulk_got, BULK);
-    if (bulk_sent != BULK || bulk_got != (size_t)BULK) {
-        fprintf(stderr, "FAIL: bytes went missing\n");
-        return 1;
-    }
+    printf("  async_write returned %zd (want %d)\n", wa.ret, BULK_BYTES);
+    printf("  reader received  %zu bytes (want %d)\n", ra.moved, BULK_BYTES);
+    CHECK(wa.ret == BULK_BYTES, "async_write reported %zd, expected %d -- "
+          "short write leaked", wa.ret, BULK_BYTES);
+    CHECK(ra.moved == (size_t)BULK_BYTES, "reader saw %zu bytes, expected %d",
+          ra.moved, BULK_BYTES);
 
-    close(sv[0]);
-    close(sv[1]);
-    printf("main: all done\n");
-    return 0;
+    async_close(sv[0]);
+    async_close(sv[1]);
+
+    return test_end();
 }

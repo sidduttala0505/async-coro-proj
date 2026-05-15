@@ -1,5 +1,11 @@
 #include "sched.h"
+#include "test_util.h"
+
 #include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+
 
 static void worker(void *arg) {
     int id = (int)(long)arg;
@@ -23,6 +29,9 @@ static void parent(void *arg) {
 }
 
 int main(void) {
+    test_begin("test_sched");
+    test_watchdog(30);
+
     printf("=== round 1: four peers ===\n");
     for (long i = 0; i < 4; i++) {
         sched_spawn(worker, (void*)i);
@@ -33,6 +42,5 @@ int main(void) {
     sched_spawn(parent, NULL);
     sched_run();
 
-    printf("\n=== all done ===\n");
-    return 0;
+    return test_end();
 }
