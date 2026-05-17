@@ -9,7 +9,7 @@ RUNTIME_OBJS = $(BUILD)/coro.o $(BUILD)/coro_switch.o $(BUILD)/sched.o $(BUILD)/
 
 BINS = $(BUILD)/test_sched $(BUILD)/test_io $(BUILD)/test_channel $(BUILD)/echo_server $(BUILD)/chat_server
 
-.PHONY: all test demo chat clean
+.PHONY: all test bench demo chat clean
 
 all: $(BINS)
 
@@ -57,6 +57,15 @@ $(BUILD)/chat_server.o: demo/chat_server.c src/sched.h src/io.h src/channel.h | 
 
 $(BUILD)/chat_server: $(BUILD)/chat_server.o $(RUNTIME_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^
+
+$(BUILD)/bench_switch.o: bench/bench_switch.c src/coro.h src/sched.h | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/bench_switch: $(BUILD)/bench_switch.o $(RUNTIME_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^
+
+bench: $(BUILD)/bench_switch
+	@./$(BUILD)/bench_switch
 
 $(BUILD):
 	mkdir -p $(BUILD)
