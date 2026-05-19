@@ -5,7 +5,7 @@ ASFLAGS = -g
 
 BUILD = build
 
-RUNTIME_OBJS = $(BUILD)/coro.o $(BUILD)/coro_switch.o $(BUILD)/sched.o $(BUILD)/io.o $(BUILD)/channel.o
+RUNTIME_OBJS = $(BUILD)/coro.o $(BUILD)/coro_switch.o $(BUILD)/sched.o $(BUILD)/io.o $(BUILD)/timer.o $(BUILD)/channel.o
 
 BINS = $(BUILD)/test_sched $(BUILD)/test_io $(BUILD)/test_channel $(BUILD)/echo_server $(BUILD)/chat_server
 
@@ -27,6 +27,15 @@ $(BUILD)/io.o: src/io.c src/io.h src/sched.h | $(BUILD)
 
 $(BUILD)/channel.o: src/channel.c src/channel.h src/sched.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/timer.o: src/timer.c src/timer.h | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/test_timer.o: tests/test_timer.c tests/test_util.h src/sched.h src/timer.h src/io.h | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/test_timer: $(BUILD)/test_timer.o $(RUNTIME_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^
 
 $(BUILD)/test_sched.o: tests/test_sched.c tests/test_util.h src/sched.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -70,7 +79,7 @@ bench: $(BUILD)/bench_switch
 $(BUILD):
 	mkdir -p $(BUILD)
 
-TESTS = $(BUILD)/test_sched $(BUILD)/test_io $(BUILD)/test_channel
+TESTS = $(BUILD)/test_sched $(BUILD)/test_io $(BUILD)/test_channel $(BUILD)/test_timer
 
 # The loop keeps going after a failure so you see all of them, but the
 # target still has to exit non-zero or CI would stay green with a broken suite.

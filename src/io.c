@@ -41,6 +41,23 @@ ssize_t async_write(int fd, const void *buf, size_t n) {
     return (ssize_t)sent;
 }
 
+ssize_t async_read_timeout(int fd, void *buf, size_t n, int timeout_ms) {
+    for (;;) {
+        ssize_t r = read(fd, buf, n);
+        if (r >= 0) return r;
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return -1;
+
+        int rc = sched_park_fd_timeout(fd, SCHED_POLL_READ, timeout_ms);
+        if (rc < 0) return -1;
+        if (rc == 0) { errno = ETIMEDOUT; return -1; }
+    }
+}
+
+void async_sleep(uint64_t ms) {
+    sched_sleep_ms(ms);
+}
+
 int async_close(int fd) {
     sched_unregister_fd(fd);
     return close(fd);

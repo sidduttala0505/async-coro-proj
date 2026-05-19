@@ -1,4 +1,5 @@
 #include "sched.h"
+#include "timer.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -164,6 +165,63 @@ void sched_unregister_fd(int fd) {
     r->writer = NULL;
 }
 
+static void on_timeout(void *arg) {
+    task *t = arg;
+    if (t->state != TASK_PARKED) return;
+    t->timed_out = 1;
+    // stop epoll from waking it a second time
+    for (int fd = 0; fd < regs_cap; fd++) {
+        fd_reg *r = &regs[fd];
+        if (r->reader != t && r->writer != t) continue;
+        if (r->reader == t) r->reader = NULL;
+        if (r->writer == t) r->writer = NULL;
+        parked_fd--;
+        if (!r->reader && !r->writer && r->in_set) {
+            struct epoll_event ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.events = EPOLLONESHOT;
+            ev.data.fd = fd;
+            epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &ev);
+        }
+    }
+    parked_gen++;   // sched_wake_task expects a parked task
+    sched_wake_task(t);
+}
+
+int sched_park_fd_timeout(int fd, int events, int timeout_ms) {
+    task *t = cur;
+    if (!t) return -1;
+    if (timeout_ms < 0) return sched_park_fd(fd, events) < 0 ? -1 : 1;
+
+    t->timed_out = 0;
+    timer tm;
+    memset(&tm, 0, sizeof(tm));
+    timer_add(&tm, (uint64_t)timeout_ms, on_timeout, t);
+
+    int rc = sched_park_fd(fd, events);
+
+    // woken by I/O: drop the timer so it cannot fire at a task that has
+    // already moved on
+    timer_cancel(&tm);
+
+    if (rc < 0) return -1;
+    return t->timed_out ? 0 : 1;
+}
+
+static void on_sleep_done(void *arg) {
+    sched_wake_task((task*)arg);
+}
+
+void sched_sleep_ms(uint64_t ms) {
+    task *t = cur;
+    if (!t) return;
+    timer tm;
+    memset(&tm, 0, sizeof(tm));
+    timer_add(&tm, ms, on_sleep_done, t);
+    sched_park_general();
+    timer_cancel(&tm);
+}
+
 void sched_park_general(void) {
     task *t = cur;
     if (!t) return;
@@ -191,6 +249,14 @@ void sched_wake_task(task *t) {
 }
 
 void sched_run(void) {
+    // Up front rather than on the first park: a task can be waiting on a
+    // timer with no fd registered anywhere, and the run loop still needs
+    // something to wait on.
+    if (epfd < 0) {
+        epfd = epoll_create1(EPOLL_CLOEXEC);
+        if (epfd < 0) { perror("epoll_create1"); exit(1); }
+    }
+
     while (alive > 0) {
         task *t = ready_head;
         if (t == NULL) {
@@ -198,9 +264,17 @@ void sched_run(void) {
             // there. A task blocked on a channel never touches epfd, and
             // waiting on an empty set hangs instead of reporting the real
             // problem.
-            if (parked_fd > 0) {
+            uint64_t now = timer_now_ms();
+            if (timer_pending() && timer_run_due(now) > 0) continue;
+
+            if (parked_fd > 0 || timer_pending()) {
+                // sleep no longer than the nearest deadline; -1 means no
+                // timers armed, which is a genuinely indefinite wait
+                int wait_ms = timer_next_timeout_ms(now);
+                if (parked_fd == 0 && wait_ms < 0) goto deadlock;
+
                 struct epoll_event events[64];
-                int n = epoll_wait(epfd, events, 64, -1);
+                int n = epoll_wait(epfd, events, 64, wait_ms);
                 if (n < 0) {
                     if (errno == EINTR) continue;
                     perror("epoll_wait");
@@ -223,10 +297,12 @@ void sched_run(void) {
                     if (wr) { parked_fd--; ready_push(wr); }
                     if (r->reader || r->writer) fd_arm(fd);
                 }
+                if (n == 0) timer_run_due(timer_now_ms());
                 continue;
             }
+deadlock:
             fprintf(stderr, "deadlock: %d task(s) alive, %d blocked on "
-                            "channels, no I/O outstanding\n", alive, parked_gen);
+                            "channels, no I/O or timers outstanding\n", alive, parked_gen);
             exit(1);
         }
 
@@ -253,4 +329,5 @@ void sched_run(void) {
     free(regs);
     regs = NULL;
     regs_cap = 0;
+    timer_clear();
 }
