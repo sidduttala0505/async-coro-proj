@@ -65,7 +65,7 @@ static void buf_producer(void *arg) {
 
 static void buf_consumer(void *arg) {
     channel *ch = (channel*)arg;
-    sched_yield();
+    sched_task_yield();
     while (1) {
         void *v;
         if (channel_recv(ch, &v) < 0) {
@@ -74,7 +74,7 @@ static void buf_consumer(void *arg) {
         }
         printf("  [buf consumer] received %d\n", INT(v));
         record(INT(v));
-        sched_yield();
+        sched_task_yield();
     }
 }
 
@@ -92,7 +92,7 @@ static void blocked_sender(void *arg) {
 
 static void closer(void *arg) {
     channel *ch = (channel*)arg;
-    sched_yield();
+    sched_task_yield();
     printf("  [closer] closing channel\n");
     channel_close(ch);
 }

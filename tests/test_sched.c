@@ -11,7 +11,7 @@ static void worker(void *arg) {
     int id = (int)(long)arg;
     for (int i = 1; i <= 3; i++) {
         printf("worker %d: %d\n", id, i);
-        sched_yield();
+        sched_task_yield();
     }
     printf("worker %d: done\n", id);
 }
@@ -22,9 +22,9 @@ static void parent(void *arg) {
     sched_spawn(worker, (void*)100L);
     sched_spawn(worker, (void*)101L);
     printf("parent: yielding to let children run\n");
-    sched_yield();
+    sched_task_yield();
     printf("parent: back, yielding once more\n");
-    sched_yield();
+    sched_task_yield();
     printf("parent: exiting\n");
 }
 

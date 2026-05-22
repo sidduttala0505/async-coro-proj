@@ -1,221 +1,174 @@
 #include "channel.h"
 #include "sched.h"
 
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
-#include <assert.h>
 
+// Channels are protected by the runtime lock (sched_lock), the same one the
+// scheduler uses. Sharing it means a task can queue itself as a waiter and
+// park without another thread getting in between, and there is no second
+// lock to order against.
 typedef struct waiter {
     task *t;
-    void *send_value;
-    void **recv_out;
-    int closed;
+    void *value;        // what a sender is handing over
+    void **recv_out;    // where a receiver wants it
     int matched;
     struct waiter *next;
 } waiter;
 
 struct channel {
     void **buf;
-    size_t cap;
-    size_t count;
-    size_t head;
-    size_t tail;
-
-    waiter *send_head;
-    waiter *send_tail;
-    waiter *recv_head;
-    waiter *recv_tail;
-
+    size_t cap, count, head, tail;
+    waiter *send_head, *send_tail;
+    waiter *recv_head, *recv_tail;
     int closed;
 };
 
 channel *channel_new(size_t capacity) {
-    channel *ch = malloc(sizeof(channel));
+    channel *ch = calloc(1, sizeof(channel));
     if (!ch) return NULL;
-    memset(ch, 0, sizeof(channel));
     ch->cap = capacity;
     if (capacity > 0) {
         ch->buf = malloc(sizeof(void*) * capacity);
-        if (!ch->buf) {
-            free(ch);
-            return NULL;
-        }
+        if (!ch->buf) { free(ch); return NULL; }
     }
     return ch;
 }
 
 void channel_free(channel *ch) {
     if (!ch) return;
-    // shouldn't be freed while anyone is parked on it
-    assert(ch->send_head == NULL);
-    assert(ch->recv_head == NULL);
-    if (ch->buf) free(ch->buf);
+    assert(ch->send_head == NULL && ch->recv_head == NULL);
+    free(ch->buf);
     free(ch);
 }
 
+static void push_waiter(waiter **head, waiter **tail, waiter *w) {
+    w->next = NULL;
+    if (*tail) (*tail)->next = w;
+    else       *head = w;
+    *tail = w;
+}
+
+static waiter *pop_waiter(waiter **head, waiter **tail) {
+    waiter *w = *head;
+    if (!w) return NULL;
+    *head = w->next;
+    if (!*head) *tail = NULL;
+    w->next = NULL;
+    return w;
+}
+
 int channel_is_closed(const channel *ch) {
-    return ch->closed;
+    sched_lock();
+    int c = ch->closed;
+    sched_unlock();
+    return c;
 }
 
 int channel_send(channel *ch, void *value) {
-    if (ch->closed) return -1;
+    sched_lock();
+    if (ch->closed) { sched_unlock(); return -1; }
 
-    // fast path 1: hand off directly to a parked receiver
-    if (ch->recv_head != NULL) {
-        waiter *r = ch->recv_head;
-        ch->recv_head = r->next;
-        if (ch->recv_head == NULL) ch->recv_tail = NULL;
-        r->next = NULL;
-
+    // a receiver is already waiting: hand it over directly
+    waiter *r = pop_waiter(&ch->recv_head, &ch->recv_tail);
+    if (r) {
         *(r->recv_out) = value;
         r->matched = 1;
-        sched_wake_task(r->t);
+        sched_wake_locked(r->t);
+        sched_unlock();
         return 0;
     }
 
-    // fast path 2: buffer has room
     if (ch->count < ch->cap) {
         ch->buf[ch->tail] = value;
         ch->tail = (ch->tail + 1) % ch->cap;
         ch->count++;
+        sched_unlock();
         return 0;
     }
 
-    // slow path: park as sender
-    waiter w;
-    w.t = sched_current();
-    w.send_value = value;
-    w.recv_out = NULL;
-    w.closed = 0;
-    w.matched = 0;
-    w.next = NULL;
+    // full (or unbuffered with nobody waiting): queue up and block
+    waiter w = { .t = sched_current(), .value = value };
+    push_waiter(&ch->send_head, &ch->send_tail, &w);
+    sched_park_locked();
 
-    if (ch->send_tail == NULL) {
-        ch->send_head = &w;
-        ch->send_tail = &w;
-    } else {
-        ch->send_tail->next = &w;
-        ch->send_tail = &w;
-    }
-
-    sched_park_general();
-
-    if (w.matched) return 0;
-    return -1; // closed while we were parked
+    // The waker set matched before making us runnable, so reading it here
+    // without the lock is fine.
+    return w.matched ? 0 : -1;
 }
 
 int channel_try_send(channel *ch, void *value) {
-    if (ch->closed) return -1;
+    sched_lock();
+    if (ch->closed) { sched_unlock(); return -1; }
 
-    if (ch->recv_head != NULL) {
-        waiter *r = ch->recv_head;
-        ch->recv_head = r->next;
-        if (ch->recv_head == NULL) ch->recv_tail = NULL;
-        r->next = NULL;
-
+    waiter *r = pop_waiter(&ch->recv_head, &ch->recv_tail);
+    if (r) {
         *(r->recv_out) = value;
         r->matched = 1;
-        sched_wake_task(r->t);
+        sched_wake_locked(r->t);
+        sched_unlock();
         return 0;
     }
-
     if (ch->count < ch->cap) {
         ch->buf[ch->tail] = value;
         ch->tail = (ch->tail + 1) % ch->cap;
         ch->count++;
+        sched_unlock();
         return 0;
     }
-
-    return 1; // would block
+    sched_unlock();
+    return 1;   // would block
 }
 
 int channel_recv(channel *ch, void **out) {
-    // buffered value waiting
+    sched_lock();
+
     if (ch->count > 0) {
         *out = ch->buf[ch->head];
         ch->head = (ch->head + 1) % ch->cap;
         ch->count--;
 
-        // promote a parked sender into the freed slot
-        if (ch->send_head != NULL) {
-            waiter *s = ch->send_head;
-            ch->send_head = s->next;
-            if (ch->send_head == NULL) ch->send_tail = NULL;
-            s->next = NULL;
-
-            ch->buf[ch->tail] = s->send_value;
+        // a slot just opened up, so let a blocked sender fill it
+        waiter *s = pop_waiter(&ch->send_head, &ch->send_tail);
+        if (s) {
+            ch->buf[ch->tail] = s->value;
             ch->tail = (ch->tail + 1) % ch->cap;
             ch->count++;
-
             s->matched = 1;
-            sched_wake_task(s->t);
+            sched_wake_locked(s->t);
         }
+        sched_unlock();
         return 0;
     }
 
-    // unbuffered case: parked sender hands off directly
-    if (ch->send_head != NULL) {
-        waiter *s = ch->send_head;
-        ch->send_head = s->next;
-        if (ch->send_head == NULL) ch->send_tail = NULL;
-        s->next = NULL;
-
-        *out = s->send_value;
+    // unbuffered: take straight from a blocked sender
+    waiter *s = pop_waiter(&ch->send_head, &ch->send_tail);
+    if (s) {
+        *out = s->value;
         s->matched = 1;
-        sched_wake_task(s->t);
+        sched_wake_locked(s->t);
+        sched_unlock();
         return 0;
     }
 
-    if (ch->closed) return -1;
+    if (ch->closed) { sched_unlock(); return -1; }
 
-    // park as receiver
-    waiter w;
-    w.t = sched_current();
-    w.send_value = NULL;
-    w.recv_out = out;
-    w.closed = 0;
-    w.matched = 0;
-    w.next = NULL;
-
-    if (ch->recv_tail == NULL) {
-        ch->recv_head = &w;
-        ch->recv_tail = &w;
-    } else {
-        ch->recv_tail->next = &w;
-        ch->recv_tail = &w;
-    }
-
-    sched_park_general();
-
-    if (w.matched) return 0;
-    return -1;
+    waiter w = { .t = sched_current(), .recv_out = out };
+    push_waiter(&ch->recv_head, &ch->recv_tail, &w);
+    sched_park_locked();
+    return w.matched ? 0 : -1;
 }
 
 void channel_close(channel *ch) {
-    if (ch->closed) return;
+    sched_lock();
+    if (ch->closed) { sched_unlock(); return; }
     ch->closed = 1;
 
-    // wake any parked senders, mark them as closed
-    waiter *s = ch->send_head;
-    while (s != NULL) {
-        waiter *nx = s->next;
-        s->closed = 1;
-        s->next = NULL;
-        sched_wake_task(s->t);
-        s = nx;
-    }
-    ch->send_head = NULL;
-    ch->send_tail = NULL;
-
-    // same for receivers
-    waiter *r = ch->recv_head;
-    while (r != NULL) {
-        waiter *nx = r->next;
-        r->closed = 1;
-        r->next = NULL;
-        sched_wake_task(r->t);
-        r = nx;
-    }
-    ch->recv_head = NULL;
-    ch->recv_tail = NULL;
+    // everyone still blocked wakes up with matched == 0, which is how a
+    // blocked send or recv reports -1
+    waiter *w;
+    while ((w = pop_waiter(&ch->send_head, &ch->send_tail))) sched_wake_locked(w->t);
+    while ((w = pop_waiter(&ch->recv_head, &ch->recv_tail))) sched_wake_locked(w->t);
+    sched_unlock();
 }

@@ -26,7 +26,7 @@ static void writer(void *arg) {
             perror("async_write");
             return;
         }
-        sched_yield();
+        sched_task_yield();
     }
     close(p->write_fd);
     printf("writer: done, closed write end\n");

@@ -56,7 +56,7 @@ static long yield_iters;
 
 static void yielder(void *arg) {
     (void)arg;
-    for (long i = 0; i < yield_iters; i++) sched_yield();
+    for (long i = 0; i < yield_iters; i++) sched_task_yield();
 }
 
 static void bench_yield(void) {
@@ -68,7 +68,7 @@ static void bench_yield(void) {
     double t1 = now_ns();
 
     double per = (t1 - t0) / (double)(yield_iters * 2);
-    printf("  sched_yield: %6.1f ns   (round trip through the scheduler)\n", per);
+    printf("  sched_task_yield: %6.1f ns   (round trip through the scheduler)\n", per);
 }
 
 static void noop(void *arg) { (void)arg; }
