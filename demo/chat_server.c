@@ -163,7 +163,7 @@ static void listener(void *arg) {
 
         client_s *c = malloc(sizeof(client_s));
         if (!c) {
-            close(cfd);
+            async_close(cfd);
             continue;
         }
         memset(c, 0, sizeof(client_s));
@@ -172,7 +172,7 @@ static void listener(void *arg) {
 
         c->outbox = channel_new(OUTBOX_CAP);
         if (!c->outbox) {
-            close(cfd);
+            async_close(cfd);
             free(c);
             continue;
         }
@@ -235,6 +235,6 @@ int main(int argc, char **argv) {
     sched_run();
 
     channel_free(bcast_ch);
-    close(lfd);
+    async_close(lfd);
     return 0;
 }

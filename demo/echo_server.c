@@ -111,6 +111,6 @@ int main(int argc, char **argv) {
     sched_spawn(listener, (void*)(long)lfd);
     sched_run();
 
-    close(lfd);
+    async_close(lfd);
     return 0;
 }
